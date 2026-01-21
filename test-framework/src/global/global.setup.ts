@@ -13,6 +13,12 @@
  */
 import { customTest as setup } from "../fixtures/index.js";
 
+// Export a constant that will be imported by the config
+// This forces the module to be evaluated during config loading
+export const SETUP_TIMEOUT = 30000;
+
+console.log("📦 global.setup.ts is being loaded!");
+
 // ❌ This executes at module load time!
 // When this file is imported during config loading, it crashes in PW 1.57
 setup.describe("Global Setup", () => {

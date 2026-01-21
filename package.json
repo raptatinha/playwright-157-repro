@@ -1,13 +1,15 @@
 {
   "name": "playwright-157-barrel-export-repro",
   "version": "1.0.0",
-  "description": "Minimal reproduction of Playwright 1.57 'test.describe() called unexpectedly' error caused by barrel exports",
+  "description": "Minimal reproduction of Playwright 'test.describe() called unexpectedly' error caused by barrel exports",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "npx playwright test",
     "test:headed": "npx playwright test --headed",
     "test:debug": "npx playwright test --debug",
+    "test:buggy": "npx playwright test --config playwright-buggy.config.ts",
+    "repro": "npx playwright test --config playwright-buggy.config.ts --list",
     "use:pw150": "npm install @playwright/test@1.50.0 && npx playwright install chromium",
     "use:pw157": "npm install @playwright/test@1.57.0 && npx playwright install chromium"
   },
@@ -19,7 +21,8 @@
     "playwright",
     "1.57",
     "barrel-export",
-    "reproduction"
+    "reproduction",
+    "test.describe"
   ],
   "author": "",
   "license": "MIT"

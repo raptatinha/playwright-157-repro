@@ -1,73 +1,66 @@
-# Playwright 1.57 Upgrade Issues - Minimal Reproduction
+# Playwright "test.describe() called unexpectedly" - Reproduction
 
-This repository demonstrates architectural patterns that can cause issues when upgrading from Playwright **1.50** to **1.57**, particularly in complex build environments like Bazel with aspect_rules_js.
+This repository reproduces the **"test.describe() called unexpectedly"** error that can occur in Playwright when barrel exports cause test definition code to run during config loading.
 
-## The Problems
+## Quick Reproduction
 
-After upgrading Playwright to 1.57.0, two major issues can emerge:
+```bash
+# Install dependencies
+npm install
 
-### 1. "test.describe() called unexpectedly" Error
-
-This error occurs when test definition code (like `test.describe()`) executes during config evaluation, before Playwright is ready to accept test definitions.
-
-**Error Message:**
+# Reproduce the error
+npm run repro
 ```
+
+**Expected Output:**
+```
+📦 global.setup.ts is being loaded!
 Error: Playwright Test did not expect test.describe() to be called here.
+Most common reasons include:
+- You are calling test.describe() in a configuration file.
+- You are calling test.describe() in a file that is imported by the configuration file.
 ```
-
-### 2. "Running 0 tests" with Bazel FS Patches
-
-When running via Bazel with `aspect_rules_js`, Playwright 1.57's ESM loader conflicts with filesystem patches, causing test discovery to silently fail.
 
 ---
 
-## Architecture That Causes the Problem
+## The Problem
 
-This repo demonstrates the **barrel export pattern** that causes issues:
-
-```
-playwright.config.ts
-    ↓ imports
-test-framework/index.ts (barrel file)
-    ↓ re-exports
-test-framework/src/global/global.setup.ts ← Calls test.describe() at module load!
-    ↓
-❌ In certain conditions: "test.describe() called unexpectedly"
-```
+When a **barrel file** (index.ts that re-exports multiple modules) includes exports from files that call `test.describe()` at module load time, importing from that barrel file during config evaluation causes the error.
 
 ### The Import Chain
 
-1. Your `playwright.config.ts` imports from a shared test framework:
+```
+playwright.config.ts
+    ↓ imports { SETUP_TIMEOUT }
+test-framework/index-with-bug.ts (barrel file)
+    ↓ exports from
+test-framework/src/global/global.setup.ts
+    ↓ executes at module load
+setup.describe("Global Setup", () => { ... })
+    ↓
+❌ ERROR: "test.describe() called unexpectedly"
+```
+
+### Why It Happens
+
+1. Your config imports something from a barrel file:
    ```typescript
-   import { chromiumDesktop } from "./test-framework/index.js";
+   import { SETUP_TIMEOUT } from "./test-framework/index-with-bug.js";
    ```
 
-2. The barrel file (`index.ts`) re-exports everything, including global setup files:
+2. The barrel file re-exports from global.setup.ts:
    ```typescript
-   export * from "./src/global/global.setup.js";
+   export { SETUP_TIMEOUT } from "./src/global/global.setup.js";
    ```
 
-3. The global setup file uses `test.describe()` at the top level:
+3. global.setup.ts has `test.describe()` at the top level:
    ```typescript
    setup.describe("Global Setup", () => {
        // This executes when the module loads!
    });
    ```
 
-4. **Problem**: JavaScript must evaluate the entire barrel file to resolve imports, so `global.setup.ts` loads during config evaluation.
-
----
-
-## When the Error Occurs
-
-The "test.describe() called unexpectedly" error happens under specific conditions:
-
-1. **Bazel with aspect_rules_js** - The filesystem patches affect module loading
-2. **Custom test runners** - Runners that spawn Playwright subprocess with specific environment variables
-3. **Metadata collection phases** - When collecting test metadata before actual test execution
-4. **ESM module loading conflicts** - When the ESM loader registers while fs patches are active
-
-In a simple npm environment (like this repo), the error may not reproduce because Playwright's ESM loader handles the timing differently.
+4. Playwright throws an error because `test.describe()` is called during config loading, before Playwright is ready to accept test definitions.
 
 ---
 
@@ -75,185 +68,104 @@ In a simple npm environment (like this repo), the error may not reproduce becaus
 
 ```
 playwright-157-repro/
-├── playwright.config.ts              # Main config (safe import)
-├── playwright-buggy.config.ts        # Config that imports from buggy barrel
-├── playwright-tres.config.ts         # Config with "tres" metadata project
-├── package.json
-├── tsconfig.json
+├── playwright.config.ts              # ✅ Safe config (uses safe barrel)
+├── playwright-buggy.config.ts        # ❌ Buggy config (triggers error)
 │
-├── test-framework/                   # Shared test framework (like honeydew-core)
-│   ├── index.ts                      # ✅ SAFE barrel export
-│   ├── index-with-bug.ts             # ❌ BUGGY barrel export
+├── test-framework/
+│   ├── index.ts                      # ✅ Safe barrel (no global exports)
+│   ├── index-with-bug.ts             # ❌ Buggy barrel (exports from global)
 │   │
-│   ├── config/
-│   │   ├── browser-config.ts         # Browser configuration helpers
-│   │   └── index.ts
-│   │
-│   └── src/
-│       ├── fixtures/
-│       │   ├── fixtures.ts           # Custom Playwright fixtures
-│       │   └── index.ts
-│       │
-│       └── global/
-│           ├── global.setup.ts       # ⚠️ Uses test.describe() at module load
-│           ├── global.teardown.ts    # ⚠️ Uses test.describe() at module load
-│           └── index.ts
+│   └── src/global/
+│       └── global.setup.ts           # ⚠️ Has test.describe() at module load
 │
-└── tests/                            # Actual test files for saucedemo.com
-    ├── login.spec.ts
-    ├── inventory.spec.ts
-    └── cart.spec.ts
+└── tests/                            # Tests for saucedemo.com
 ```
 
 ---
 
-## Quick Start
+## Key Files
 
-### Install Dependencies
+### ❌ Buggy Barrel (`test-framework/index-with-bug.ts`)
 
-```bash
-npm install
+```typescript
+// This export forces global.setup.ts to be evaluated
+export { SETUP_TIMEOUT } from "./src/global/global.setup.js";
 ```
 
-### Run Tests
+### ❌ Buggy Config (`playwright-buggy.config.ts`)
 
-```bash
-npm test
+```typescript
+// This import triggers the bug!
+import { SETUP_TIMEOUT } from "./test-framework/index-with-bug.js";
+
+export default defineConfig({
+    timeout: SETUP_TIMEOUT,  // Using the imported value
+    // ...
+});
 ```
 
-### Switch Playwright Versions
+### ⚠️ Problematic Setup File (`test-framework/src/global/global.setup.ts`)
 
-```bash
-# Use Playwright 1.50 (works with buggy pattern)
-npm run use:pw150
+```typescript
+import { customTest as setup } from "../fixtures/index.js";
 
-# Use Playwright 1.57 (stricter phase enforcement)
-npm run use:pw157
+export const SETUP_TIMEOUT = 30000;
+
+// ❌ This executes at module load time!
+setup.describe("Global Setup", () => {
+    setup.beforeAll(async ({ page }) => {
+        // setup code
+    });
+});
 ```
 
 ---
 
 ## The Fix
 
-### Option 1: Remove from Barrel Export (Recommended)
-
-Don't include global setup/teardown in the main barrel export:
+### Option 1: Don't Export from Files with Top-Level test.describe()
 
 ```typescript
-// test-framework/index.ts
-
-// ✅ These are fine
+// ✅ Safe barrel - doesn't export from global.setup.ts
 export { customTest, expect } from "./src/fixtures/index.js";
-export { chromiumDesktop, setup, teardown } from "./config/index.js";
+export { chromiumDesktop } from "./config/index.js";
 
-// ❌ DON'T do this - it can cause the bug
-// export * from "./src/global/index.js";
+// ❌ DON'T do this
+// export { SETUP_TIMEOUT } from "./src/global/global.setup.js";
 ```
 
 ### Option 2: Use Path Resolution Instead of Imports
 
-If you need to reference global setup paths, use `require.resolve()`:
-
 ```typescript
-// playwright.config.ts
 import { dirname, join } from "path";
 
 // Get path without importing the module
 const frameworkPath = dirname(require.resolve("./test-framework/package.json"));
 const setupPath = join(frameworkPath, "src/global");
-
-export default defineConfig({
-    projects: [
-        {
-            name: "setup",
-            testDir: setupPath,
-            testMatch: /global\.setup\.ts/,
-        },
-    ],
-});
 ```
 
-### Option 3: Disable FS Patches for Playwright (Bazel-specific)
-
-When spawning Playwright from a Bazel environment:
+### Option 3: Wrap test.describe() in a Function
 
 ```typescript
-// Disable aspect_rules_js fs patches for Playwright execution
+// Instead of top-level test.describe()...
+export function registerGlobalSetup() {
+    setup.describe("Global Setup", () => {
+        // Only runs when explicitly called
+    });
+}
+```
+
+---
+
+## Bazel + aspect_rules_js
+
+In Bazel environments with `aspect_rules_js`, there's an additional issue: **filesystem patches** can conflict with Playwright's ESM loader, causing "Running 0 tests" even when tests exist.
+
+**Workaround:**
+```typescript
+// Disable fs patches when spawning Playwright
 const spawnEnv = { ...process.env, JS_BINARY__PATCH_NODE_FS: "0" };
-spawn("npx", ["playwright", "test"], { env: spawnEnv });
 ```
-
-### Option 4: Use Unpatched realpath (Bazel-specific)
-
-```typescript
-// Use unpatched realpath if available (set by aspect_rules_js patches)
-const fsAny = fs as any;
-const realpathFn = fsAny._unpatched?.realpathSync || fs.realpathSync;
-const realCfgPath = realpathFn(cfgPath);
-```
-
----
-
-## Bazel + aspect_rules_js Specifics
-
-### The FS Patch Problem
-
-Playwright 1.57 introduced changes to ESM loader registration (commit `b536b38a7`):
-
-**Before (1.50):**
-- ESM loader registered in a NEW child process via `restartWithExperimentalTsEsm()`
-- Clean environment, no fs patches
-
-**After (1.57):**
-- ESM loader registered in CURRENT process via `require('node:module').register()`
-- Patches are already active, causing conflicts
-
-### Execution Flow
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│ Bazel js_binary Wrapper Starts                                       │
-│ ├── aspect_rules_js patches fs module (JS_BINARY__PATCH_NODE_FS=1)  │
-│ └── Starts actual Node.js application                               │
-└─────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│ Playwright loadConfig() - v1.57                                      │
-│ ├── registerESMLoader() ← Registers hooks with patched fs           │
-│ ├── configureESMLoader()                                            │
-│ └── loadUserConfig() → Uses patched fs.readFileSync()               │
-└─────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│ Result: "Running 0 tests" or config loading errors                   │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### BUILD.bazel Fix
-
-```python
-playwright_test(
-    config = "playwright.config.js",
-    env = {
-        # Disable fs patches for Playwright 1.57+
-        "JS_BINARY__PATCH_NODE_FS": "0",
-    },
-    preserve_symlinks_main = True,
-)
-```
-
----
-
-## Test Application
-
-This repo uses [SauceDemo](https://www.saucedemo.com/) for test demonstrations:
-
-- **URL**: https://www.saucedemo.com/
-- **Test Credentials**:
-  - `standard_user` / `secret_sauce`
-  - `locked_out_user` / `secret_sauce`
 
 ---
 
@@ -261,31 +173,21 @@ This repo uses [SauceDemo](https://www.saucedemo.com/) for test demonstrations:
 
 | Script | Description |
 |--------|-------------|
-| `npm test` | Run all tests |
-| `npm run test:headed` | Run tests in headed mode |
-| `npm run test:debug` | Run tests in debug mode |
+| `npm run repro` | Reproduce the error (uses buggy config) |
+| `npm test` | Run tests with safe config |
+| `npm run test:buggy` | Run tests with buggy config (will fail) |
 | `npm run use:pw150` | Switch to Playwright 1.50.0 |
 | `npm run use:pw157` | Switch to Playwright 1.57.0 |
 
 ---
 
-## Key Insights
+## Test Application
 
-1. **Barrel exports are convenient but dangerous** - They can cause unexpected module loading during config evaluation
-
-2. **Playwright 1.57 has stricter phase separation** - Config loading, test collection, and test execution are now more clearly separated
-
-3. **Bazel environments need special handling** - The fs patches conflict with Playwright's ESM loader
-
-4. **The fix is architectural** - Separate what's imported during config loading from what's loaded during test execution
+Tests use [SauceDemo](https://www.saucedemo.com/):
+- **Credentials**: `standard_user` / `secret_sauce`
+- **Tests**: Login, inventory, cart, checkout
 
 ---
-
-## Related Resources
-
-- [Playwright 1.57 Changelog](https://playwright.dev/docs/release-notes)
-- [aspect_rules_js Documentation](https://docs.aspect.build/rules/aspect_rules_js)
-- [ESM Loader Hooks API](https://nodejs.org/api/module.html#customization-hooks)
 
 ## License
 

@@ -22,3 +22,6 @@ export { chromiumDesktop, chromiumMobile, setup, teardown } from "./config/index
 // It causes global.setup.ts and global.teardown.ts to be loaded
 // during config evaluation, which executes test.describe() too early.
 export * from "./src/global/index.js";
+
+// Re-export the constants from global setup to ensure they're used
+export { SETUP_TIMEOUT } from "./src/global/global.setup.js";
